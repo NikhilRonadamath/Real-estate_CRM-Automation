@@ -1,5 +1,4 @@
 from urllib.parse import parse_qs
-from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
@@ -12,6 +11,7 @@ from app.services.conversation_service import (
     save_message,
 )
 from app.services.lead_query_service import save_lead_ai_analysis
+from app.services.whatsapp_service import send_whatsapp_message
 
 
 router = APIRouter(
@@ -33,8 +33,8 @@ async def whatsapp_webhook(request: Request):
     5. Analyze the lead using the LLM.
     6. Save the AI analysis to Firestore.
     7. Generate a natural AI reply.
-    8. Save the AI reply.
-    9. Return the reply to Twilio as TwiML.
+    8. Send the AI reply through Twilio.
+    9. Save the AI reply.
     """
 
     # Get incoming data from Twilio.
@@ -57,9 +57,7 @@ async def whatsapp_webhook(request: Request):
         lead_id = lead["lead_id"]
 
         try:
-            # -------------------------------------------------
-            # STEP 1: Save the customer's incoming message
-            # -------------------------------------------------
+            # STEP 1: Save customer's incoming message.
             save_message(
                 lead_id=lead_id,
                 phone=sender,
@@ -67,9 +65,7 @@ async def whatsapp_webhook(request: Request):
                 message=incoming_message,
             )
 
-            # -------------------------------------------------
-            # STEP 2: Get the complete conversation history
-            # -------------------------------------------------
+            # STEP 2: Get conversation history.
             conversation_history = get_conversation_history(
                 lead_id
             )
@@ -79,9 +75,7 @@ async def whatsapp_webhook(request: Request):
                 f"{len(conversation_history)} messages"
             )
 
-            # -------------------------------------------------
-            # STEP 3: Analyze the lead using form + conversation
-            # -------------------------------------------------
+            # STEP 3: Analyze the lead.
             analysis = analyze_lead(
                 lead,
                 conversation_history,
@@ -91,9 +85,7 @@ async def whatsapp_webhook(request: Request):
                 mode="json"
             )
 
-            # -------------------------------------------------
-            # STEP 4: Save AI analysis and update CRM fields
-            # -------------------------------------------------
+            # STEP 4: Save AI analysis and CRM updates.
             save_lead_ai_analysis(
                 lead_id,
                 analysis_data,
@@ -114,9 +106,7 @@ async def whatsapp_webhook(request: Request):
                 analysis_data.get("recommended_action"),
             )
 
-            # -------------------------------------------------
-            # STEP 5: Generate an actual conversational reply
-            # -------------------------------------------------
+            # STEP 5: Generate a natural conversational reply.
             reply_text = generate_conversation_reply(
                 lead=lead,
                 conversation_history=conversation_history,
@@ -133,22 +123,36 @@ async def whatsapp_webhook(request: Request):
                 f"for {lead_id}: {error}"
             )
 
-            # The webhook should still respond even if the AI fails.
+            # Fallback reply if AI processing fails.
             reply_text = (
                 "Thanks for sharing those details. "
                 "We have received your response and our team "
                 "will review it shortly."
             )
 
-        # -------------------------------------------------
-        # STEP 6: Save the AI's outgoing message
-        # -------------------------------------------------
-        save_message(
-            lead_id=lead_id,
-            phone=sender,
-            sender="ai",
-            message=reply_text,
-        )
+        # STEP 6: Send the AI response through Twilio.
+        try:
+            result = send_whatsapp_message(
+                phone=sender,
+                message_body=reply_text,
+            )
+
+            print(
+                f"WhatsApp delivery request successful: {result}"
+            )
+
+            # Save the outgoing AI message after sending.
+            save_message(
+                lead_id=lead_id,
+                phone=sender,
+                sender="ai",
+                message=reply_text,
+            )
+
+        except Exception as error:
+            print(
+                f"Failed to send WhatsApp reply: {error}"
+            )
 
     else:
         print(
@@ -160,17 +164,12 @@ async def whatsapp_webhook(request: Request):
             "Please submit the property form first."
         )
 
-    # -------------------------------------------------
-    # STEP 7: Send the response back to Twilio as TwiML
-    # -------------------------------------------------
-    twiml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        "<Response>"
-        f"<Message><Body>{escape(reply_text)}</Body></Message>"
-        "</Response>"
-    )
-
+    # Return an empty TwiML response because the reply
+    # was sent explicitly using the Twilio API.
     return Response(
-        content=twiml,
+        content=(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response></Response>"
+        ),
         media_type="application/xml",
     )
