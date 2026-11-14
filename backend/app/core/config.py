@@ -76,5 +76,4 @@ class Settings:
         "openai/gpt-oss-20b"
     )
 
-
 settings = Settings()
