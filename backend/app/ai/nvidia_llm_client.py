@@ -15,8 +15,10 @@ import json
 import logging
 import os
 import time
+from typing import TypeVar
 
 import httpx
+from pydantic import BaseModel
 
 from app.core.config import settings
 
@@ -42,28 +44,20 @@ def _mask_api_key(api_key: str) -> str:
     return f"****{api_key[-4:]}"
 
 
-def generate_nvidia_text_response(
+T = TypeVar("T", bound=BaseModel)
+
+
+def _call_nvidia_api(
     system_prompt: str,
     user_prompt: str,
-    temperature: float = 0.4,
-    max_tokens: int = 500,
+    temperature: float,
+    max_tokens: int,
+    response_format: dict | None = None,
 ) -> str:
-    """Generate a conversational response using NVIDIA Nemotron.
+    """Internal helper to call the NVIDIA Nemotron API.
 
-    Uses NVIDIA's OpenAI-compatible chat completions API with
-    automatic retries and exponential backoff for transient errors.
-
-    Args:
-        system_prompt: System instructions for the model.
-        user_prompt: User message / conversation context.
-        temperature: Sampling temperature (0.0 to 1.0).
-        max_tokens: Maximum tokens in the response.
-
-    Returns:
-        The assistant's response text.
-
-    Raises:
-        RuntimeError: If the NVIDIA API key is missing or all retries fail.
+    Implements retries with exponential backoff, timeout handling,
+    and safe logging. Returns the raw response content string.
     """
     api_key = settings.NVIDIA_API_KEY
     if not api_key:
@@ -79,7 +73,7 @@ def generate_nvidia_text_response(
         "Content-Type": "application/json",
     }
 
-    payload = {
+    payload: dict = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -89,6 +83,9 @@ def generate_nvidia_text_response(
         "max_tokens": max_tokens,
         "stream": False,
     }
+
+    if response_format is not None:
+        payload["response_format"] = response_format
 
     logger.info(
         "Calling NVIDIA Nemotron API (model=%s, base_url=%s, api_key=%s)",
@@ -121,7 +118,8 @@ def generate_nvidia_text_response(
                 if attempt < MAX_RETRIES:
                     delay = BASE_BACKOFF_DELAY * (2 ** attempt)
                     logger.warning(
-                        "NVIDIA API returned %s. Retrying in %.1fs (attempt %d/%d)...",
+                        "NVIDIA API returned %s. Retrying in %.1fs "
+                        "(attempt %d/%d)...",
                         response.status_code,
                         delay,
                         attempt + 1,
@@ -184,3 +182,105 @@ def generate_nvidia_text_response(
     raise RuntimeError(
         f"NVIDIA API request failed after {MAX_RETRIES} retries: {last_error}"
     )
+
+
+def generate_nvidia_text_response(
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.4,
+    max_tokens: int = 500,
+) -> str:
+    """Generate a conversational response using NVIDIA Nemotron.
+
+    Uses NVIDIA's OpenAI-compatible chat completions API with
+    automatic retries and exponential backoff for transient errors.
+
+    Args:
+        system_prompt: System instructions for the model.
+        user_prompt: User message / conversation context.
+        temperature: Sampling temperature (0.0 to 1.0).
+        max_tokens: Maximum tokens in the response.
+
+    Returns:
+        The assistant's response text.
+
+    Raises:
+        RuntimeError: If the NVIDIA API key is missing or all retries fail.
+    """
+    return _call_nvidia_api(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+
+
+def generate_nvidia_structured_response(
+    system_prompt: str,
+    user_prompt: str,
+    response_schema: type[T],
+    temperature: float = 0.2,
+    max_tokens: int = 800,
+) -> T:
+    """Generate and validate a structured response using NVIDIA Nemotron.
+
+    Requests JSON output from the model, parses it, and validates
+    against the provided Pydantic model. Handles malformed JSON
+    by attempting JSON extraction from markdown code blocks.
+
+    Args:
+        system_prompt: System instructions for the model.
+        user_prompt: User message / conversation context.
+        response_schema: Pydantic model class for validation.
+        temperature: Sampling temperature (0.0 to 1.0).
+        max_tokens: Maximum tokens in the response.
+
+    Returns:
+        A validated instance of response_schema.
+
+    Raises:
+        RuntimeError: If the NVIDIA API key is missing, all retries fail,
+            or the response cannot be parsed/validated.
+    """
+    response_format = {"type": "json_object"}
+
+    raw_content = _call_nvidia_api(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        response_format=response_format,
+    )
+
+    # Parse JSON, handling potential markdown code fences.
+    content_stripped = raw_content.strip()
+    if content_stripped.startswith("```"):
+        lines = content_stripped.split("\n")
+        json_lines = []
+        in_code = False
+        for line in lines:
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                json_lines.append(line)
+        content_stripped = "\n".join(json_lines).strip()
+
+    try:
+        parsed_data = json.loads(content_stripped)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(
+            f"NVIDIA returned invalid JSON: {error}"
+        ) from error
+
+    if not isinstance(parsed_data, dict):
+        raise RuntimeError(
+            "NVIDIA returned a non-object JSON response"
+        )
+
+    try:
+        return response_schema.model_validate(parsed_data)
+    except Exception as error:
+        raise RuntimeError(
+            f"NVIDIA response failed Pydantic validation: {error}"
+        ) from error

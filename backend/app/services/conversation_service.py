@@ -8,6 +8,53 @@ from app.services.lead_service import encode_fields, decode_fields
 CONVERSATIONS_COLLECTION = "conversations"
 
 
+def save_conversation_state(lead_id: str, state: dict) -> None:
+    """Persist conversation state on the lead document in Firebase.
+
+    Stores the ConversationState as a JSON map field on the lead
+    document so it survives across webhook calls.
+    """
+    now = get_current_time()
+    state["updated_at"] = now
+
+    firestore_request(
+        "PATCH",
+        f"{DOCUMENTS_URL}/leads/{lead_id}",
+        params={
+            "updateMask.fieldPaths": ["conversation_state", "updated_at"]
+        },
+        json={
+            "fields": encode_fields(
+                {
+                    "conversation_state": state,
+                    "updated_at": now,
+                }
+            )
+        },
+    )
+
+    print(
+        f"Conversation state saved for lead {lead_id}"
+    )
+
+
+def load_conversation_state(lead_id: str) -> dict | None:
+    """Load conversation state from the lead document in Firebase.
+
+    Returns None if no state exists yet.
+    """
+    from app.services.lead_service import get_lead
+
+    try:
+        lead = get_lead(lead_id)
+        state = lead.get("conversation_state")
+        if state:
+            return state
+    except Exception:
+        pass
+    return None
+
+
 def get_current_time():
     return (
         datetime.now(timezone.utc)
