@@ -4,7 +4,7 @@ from typing import Any
 INACTIVITY_DAYS = 30
 MAX_RECOVERY_ATTEMPTS = 3
 
-ALLOWED_STATUSES = {"new", "contacted", "follow_up"}
+ALLOWED_STATUSES = {"new", "contacted", "qualified", "follow_up"}
 
 CHANNEL_CONSENT = {
     "whatsapp": "whatsapp_opt_in"

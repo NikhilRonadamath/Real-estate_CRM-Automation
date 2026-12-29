@@ -1,0 +1,62 @@
+# Docker Compose for Development with Hot Reloading
+# Usage: docker-compose -f docker-compose.dev.yml up
+
+version: '3.8'
+
+services:
+  # Backend Development Service with Hot Reload
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    container_name: real-estate-crm-backend-dev
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_NAME=Real-estate-CRM-automati
+      - FIREBASE_CREDENTIALS=firebase-service-account.json
+      - FIREBASE_PROJECT_ID=real-estate-crm-automati-dbeaa
+      - FIREBASE_COLLECTION=leads
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=gemini-3.8-flash
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - GROQ_MODEL=openai/gpt-oss-20b
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN}
+      - TWILIO_WHATSAPP_FROM=${TWILIO_WHATSAPP_FROM}
+      - TWILIO_WHATSAPP_TO=${TWILIO_WHATSAPP_TO}
+      - FRONTEND_URL=http://localhost:5173
+      - FIREBASE_SERVICE_ACCOUNT_JSON=${FIREBASE_SERVICE_ACCOUNT_JSON}
+    volumes:
+      - ./backend:/app
+      - ./backend/firebase-service-account.json:/app/firebase-service-account.json:ro
+      - /app/__pycache__
+    restart: unless-stopped
+    networks:
+      - crm-network-dev
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Frontend Development Service with Hot Reload
+  frontend:
+    build:
+      context: ./frontend/crm_automation_FD
+      dockerfile: Dockerfile.dev
+    container_name: real-estate-crm-frontend-dev
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8000
+    volumes:
+      - ./frontend/crm_automation_FD:/app
+      - /app/node_modules
+      - /app/dist
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - crm-network-dev
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+
+networks:
+  crm-network-dev:
+    driver: bridge

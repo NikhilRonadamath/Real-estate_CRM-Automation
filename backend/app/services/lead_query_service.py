@@ -130,9 +130,9 @@ def save_lead_ai_analysis(lead_id: str, analysis: dict) -> dict:
     # Map AI seller intent to the CRM lead status.
     intent_status_map = {
         "ready_to_sell": "qualified",
-        "exploring": "nurturing",
-        "uncertain": "nurturing",
-        "not_interested": "closed",
+        "exploring": "follow_up",
+        "uncertain": "follow_up",
+        "not_interested": "lost",
         "unknown": "new",
     }
 

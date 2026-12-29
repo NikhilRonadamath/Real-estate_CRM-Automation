@@ -1,0 +1,23 @@
+# Frontend .dockerignore
+node_modules
+dist
+build
+*.log
+.DS_Store
+.vscode
+.idea
+*.swp
+*.swo
+.env
+.env.local
+.env.*.local
+*.md
+.git
+.gitignore
+Dockerfile
+.dockerignore
+docker-compose.yml
+nginx.conf
+coverage
+.nyc_output
+.eslintcache
