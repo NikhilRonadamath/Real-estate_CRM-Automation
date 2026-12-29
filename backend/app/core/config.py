@@ -76,4 +76,26 @@ class Settings:
         "openai/gpt-oss-20b"
     )
 
+    # NVIDIA Nemotron AI (buyer conversation agent)
+    NVIDIA_API_KEY: str = os.getenv(
+        "NVIDIA_API_KEY",
+        ""
+    )
+
+    NVIDIA_API_BASE_URL: str = os.getenv(
+        "NVIDIA_API_BASE_URL",
+        "https://integrate.api.nvidia.com/v1"
+    )
+
+    NVIDIA_CHAT_MODEL: str = os.getenv(
+        "NVIDIA_CHAT_MODEL",
+        "nvidia/nemotron-3-super-120b-a12b"
+    )
+
+    # Conversation AI provider selection: "nvidia" or "groq"
+    CONVERSATION_AI_PROVIDER: str = os.getenv(
+        "CONVERSATION_AI_PROVIDER",
+        "groq"
+    )
+
 settings = Settings()

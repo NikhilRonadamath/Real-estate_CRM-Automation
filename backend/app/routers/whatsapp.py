@@ -3,14 +3,18 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
+from app.ai.buyer_conversation_agent import handle_buyer_conversation
 from app.ai.conversation_agent import generate_conversation_reply
 from app.ai.lead_analyzer import analyze_lead
+from app.ai.buyer_intent import detect_buyer_intent
+from app.models.buyer_preference import BuyerPreference
 from app.services.conversation_service import (
     find_lead_by_phone,
     get_conversation_history,
     save_message,
 )
 from app.services.lead_query_service import save_lead_ai_analysis
+from app.services.lead_service import update_lead
 from app.services.whatsapp_service import send_whatsapp_message
 
 
@@ -56,72 +60,153 @@ async def whatsapp_webhook(request: Request):
     if lead:
         lead_id = lead["lead_id"]
 
-        try:
-            # STEP 1: Save customer's incoming message.
-            save_message(
-                lead_id=lead_id,
-                phone=sender,
-                sender="customer",
-                message=incoming_message,
-            )
+        # Detect buyer intent before running the seller analysis flow.
+        is_buyer, _confidence = detect_buyer_intent(incoming_message)
 
-            # STEP 2: Get conversation history.
-            conversation_history = get_conversation_history(
-                lead_id
-            )
+        if is_buyer:
+            # BUYER CONVERSATION FLOW
+            try:
+                # Save customer's incoming message.
+                save_message(
+                    lead_id=lead_id,
+                    phone=sender,
+                    sender="customer",
+                    message=incoming_message,
+                )
 
-            print(
-                f"Conversation history loaded: "
-                f"{len(conversation_history)} messages"
-            )
+                # Get conversation history.
+                conversation_history = get_conversation_history(lead_id)
 
-            # STEP 3: Analyze the lead.
-            analysis = analyze_lead(
-                lead,
-                conversation_history,
-            )
+                print(
+                    f"Conversation history loaded: "
+                    f"{len(conversation_history)} messages"
+                )
 
-            analysis_data = analysis.model_dump(
-                mode="json"
-            )
+                # Load existing buyer preference profile from the lead.
+                stored_profile = lead.get("buyer_preference")
+                current_profile = None
+                if stored_profile:
+                    try:
+                        current_profile = BuyerPreference.model_validate(
+                            stored_profile
+                        )
+                    except Exception:
+                        current_profile = None
 
-            # STEP 4: Save AI analysis and CRM updates.
-            save_lead_ai_analysis(
-                lead_id,
-                analysis_data,
-            )
+                # Handle the buyer conversation.
+                reply_text, updated_profile, human_handoff = (
+                    handle_buyer_conversation(
+                        incoming_message=incoming_message,
+                        current_profile=current_profile,
+                        conversation_history=conversation_history,
+                        lead_name=lead.get("name"),
+                    )
+                )
 
-            print(
-                f"AI analysis updated successfully "
-                f"for lead {lead_id}"
-            )
+                # Save the updated buyer preference profile back to the lead.
+                update_lead(
+                    lead_id=lead_id,
+                    updates={
+                        "buyer_preference": updated_profile.model_dump(
+                            mode="json", exclude_none=True
+                        ),
+                        "buyer_intent": True,
+                        "qualification_status": updated_profile.qualification_status,
+                    },
+                )
 
-            print(
-                "AI seller intent:",
-                analysis_data.get("seller_intent"),
-            )
+                print(
+                    f"Buyer conversation processed for lead {lead_id}. "
+                    f"Human handoff: {human_handoff}"
+                )
 
-            print(
-                "AI recommended action:",
-                analysis_data.get("recommended_action"),
-            )
+            except Exception as error:
+                print(
+                    f"Buyer conversation AI processing failed "
+                    f"for {lead_id}: {error}"
+                )
 
-            # STEP 5: Generate a natural conversational reply.
-            reply_text = generate_conversation_reply(
-                lead=lead,
-                conversation_history=conversation_history,
-                ai_analysis=analysis_data,
-            )
+                reply_text = (
+                    "Thanks for your message! I'm here to help you find "
+                    "a property. Could you tell me which city or area "
+                    "you're looking in?"
+                )
 
-            print(
-                f"AI WhatsApp reply generated: {reply_text}"
-            )
+                try:
+                    save_message(
+                        lead_id=lead_id,
+                        phone=sender,
+                        sender="customer",
+                        message=incoming_message,
+                    )
+                except Exception:
+                    pass
+        else:
+            try:
+                save_message(
+                    lead_id=lead_id,
+                    phone=sender,
+                    sender="customer",
+                    message=incoming_message,
+                )
 
-        except Exception as error:
-            print(
-                f"WhatsApp AI processing failed "
-                f"for {lead_id}: {error}"
-            )
+                # STEP 2: Get conversation history.
+                conversation_history = get_conversation_history(
+                    lead_id
+                )
+
+                print(
+                    f"Conversation history loaded: "
+                    f"{len(conversation_history)} messages"
+                )
+
+                # STEP 3: Analyze the lead.
+                analysis = analyze_lead(
+                    lead,
+                    conversation_history,
+                )
+
+                analysis_data = analysis.model_dump(
+                    mode="json"
+                )
+
+                # STEP 4: Save AI analysis and CRM updates.
+                save_lead_ai_analysis(
+                    lead_id,
+                    analysis_data,
+                )
+
+                print(
+                    f"AI analysis updated successfully "
+                    f"for lead {lead_id}"
+                )
+
+                print(
+                    "AI seller intent:",
+                    analysis_data.get("seller_intent"),
+                )
+
+                print(
+                    "AI recommended action:",
+                    analysis_data.get("recommended_action"),
+                )
+
+                # STEP 5: Generate a natural conversational reply.
+                reply_text = generate_conversation_reply(
+                    lead=lead,
+                    conversation_history=conversation_history,
+                    ai_analysis=analysis_data,
+                )
+
+                print(
+                    f"AI WhatsApp reply generated: {reply_text}"
+                )
+
+            except Exception as error:
+                print(
+                    f"WhatsApp AI processing failed "
+                    f"for {lead_id}: {error}"
+                )
 
             # Fallback reply if AI processing fails.
             reply_text = (

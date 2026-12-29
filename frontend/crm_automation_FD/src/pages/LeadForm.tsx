@@ -15,6 +15,7 @@ import {
 import api from '../services/api'
 import FormField from '../components/FormField'
 import FormSection from '../components/FormSection'
+import PropertySearchSection from '../components/PropertySearchSection'
 
 import type {
   LeadFormData,
@@ -151,6 +152,8 @@ export default function LeadForm() {
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-8 sm:py-12">
       <div className="mx-auto max-w-3xl">
+        <PropertySearchSection />
+
         <header className="mb-8 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white">
