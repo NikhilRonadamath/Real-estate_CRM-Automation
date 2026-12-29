@@ -10,6 +10,7 @@ as buyer intent are routed through this agent.
 
 import json
 import logging
+import re
 
 from app.ai.buyer_intent import detect_buyer_intent
 from app.ai.llm_client import generate_text_response as groq_text_response
@@ -250,11 +251,107 @@ def _is_human_handoff_requested(message: str) -> bool:
     return any(keyword in message_lower for keyword in handoff_keywords)
 
 
+def _extract_preferences_keyword_fallback(message: str) -> dict:
+    """Keyword-based fallback preference extraction.
+
+    Used when the LLM extraction returns empty. Recognizes location-only
+    replies such as "Bellandur", "Bangalore Bellandur area",
+    "Near Whitefield", "Sarjapur Road" and common property/budget hints.
+
+    Does not log customer message content.
+    """
+    extracted: dict = {}
+    message_lower = message.lower().strip()
+
+    # Location indicators: words that commonly precede or follow a location.
+    location_patterns = [
+        "in ",
+        "near ",
+        "at ",
+        "around ",
+        "area",
+        "locality",
+    ]
+
+    # Common Indian city/area names (non-exhaustive, for fallback only).
+    known_locations = {
+        "bangalore", "bengaluru", "bellandur", "whitefield", "sarjapur",
+        "marathahalli", "koramangala", "indiranagar", "jnpura", "jp nagar",
+        "hyderabad", "mumbai", "delhi", "pune", "chennai", "kolkata",
+        "noida", "gurgaon", "gurugram", "chennai", "coimbatore",
+    }
+
+    # Check for known location names in the message.
+    found_locations = [
+        loc for loc in known_locations if loc in message_lower
+    ]
+    if found_locations:
+        extracted["preferred_location"] = ", ".join(
+            loc.title() for loc in found_locations
+        )
+
+    # Property type keywords.
+    property_type_map = {
+        "flat": "flat",
+        "apartment": "apartment",
+        "villa": "villa",
+        "house": "independent house",
+        "plot": "plot",
+        "land": "plot",
+        "bhk": "apartment",
+        "1bhk": "1BHK",
+        "2bhk": "2BHK",
+        "3bhk": "3BHK",
+        "4bhk": "4BHK",
+        "condo": "condo",
+        "duplex": "duplex",
+        "penthouse": "penthouse",
+    }
+    for keyword, ptype in property_type_map.items():
+        if keyword in message_lower:
+            extracted["property_type"] = ptype
+            break
+
+    # Budget keywords.
+    budget_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|l|₹|rs|inr)",
+        message_lower,
+    )
+    if budget_match:
+        try:
+            extracted["budget_max"] = float(budget_match.group(1))
+        except ValueError:
+            pass
+
+    # Possession preference.
+    if "ready to move" in message_lower or "ready-to-move" in message_lower:
+        extracted["possession_preference"] = "ready-to-move"
+    elif "under construction" in message_lower:
+        extracted["possession_preference"] = "under-construction"
+
+    # Purchase timeline keywords.
+    timeline_map = {
+        "immediately": "immediately",
+        "within 1": "1-3 months",
+        "within 3": "3-6 months",
+        "within 6": "6-12 months",
+        "after 1 year": "more_than_1_year",
+        "exploring": "exploring",
+    }
+    for keyword, timeline in timeline_map.items():
+        if keyword in message_lower:
+            extracted["purchase_timeline"] = timeline
+            break
+
+    return extracted
+
+
 def handle_buyer_conversation(
     incoming_message: str,
     current_profile: BuyerPreference | None,
     conversation_history: list[dict],
     lead_name: str | None = None,
+    force_buyer_mode: bool = False,
 ) -> tuple[str, BuyerPreference, bool]:
     """Handle a buyer conversation message.
 
@@ -263,6 +360,8 @@ def handle_buyer_conversation(
         current_profile: Existing buyer preference profile (or None).
         conversation_history: Previous conversation messages.
         lead_name: Customer's name (optional, for personalization).
+        force_buyer_mode: Skip intent re-check and keep conversation in
+            buyer mode (used for active buyer sessions).
 
     Returns:
         A tuple of:
@@ -273,14 +372,28 @@ def handle_buyer_conversation(
     if current_profile is None:
         current_profile = BuyerPreference()
 
+    logger.info(
+        "Buyer conversation: force_buyer_mode=%s, "
+        "existing_profile_fields=%d",
+        force_buyer_mode,
+        len(current_profile.model_dump(mode="json", exclude_none=True)),
+    )
+
     is_buyer, confidence = detect_buyer_intent(incoming_message)
-    if not is_buyer:
+    logger.info(
+        "Intent detection: is_buyer=%s, confidence=%.2f",
+        is_buyer,
+        confidence,
+    )
+
+    if not is_buyer and not force_buyer_mode:
         reply_text = (
             "I'm an AI property assistant focused on helping buyers find "
             "properties. If you're looking to buy, tell me what you need "
             "(location, property type, budget) and I'll help! "
             "If you're looking to sell, our team can assist with that too."
         )
+        logger.info("Message not classified as buyer intent; returning generic reply")
         return reply_text, current_profile, False
 
     human_handoff = _is_human_handoff_requested(incoming_message)
@@ -289,6 +402,23 @@ def handle_buyer_conversation(
         customer_message=incoming_message,
         current_profile=current_profile,
     )
+
+    logger.info(
+        "Preference extraction: extracted_fields=%s",
+        list(extracted.keys()) if extracted else [],
+    )
+
+    # Fallback keyword-based extraction when LLM returns no fields.
+    # This handles location-only replies like "Bellandur",
+    # "Bangalore Bellandur area", "Near Whitefield", "Sarjapur Road".
+    if not extracted:
+        fallback = _extract_preferences_keyword_fallback(incoming_message)
+        if fallback:
+            logger.info(
+                "Fallback keyword extraction: extracted_fields=%s",
+                list(fallback.keys()),
+            )
+            extracted = fallback
 
     update_data: dict = {}
     for key, value in extracted.items():
@@ -301,6 +431,10 @@ def handle_buyer_conversation(
                 update_data[key] = value
 
     if update_data:
+        logger.info(
+            "Profile update: fields=%s",
+            list(update_data.keys()),
+        )
         current_profile = current_profile.model_copy(update=update_data)
 
     if human_handoff:
@@ -311,6 +445,12 @@ def handle_buyer_conversation(
     next_missing = _determine_next_missing_field(current_profile)
 
     preference_summary = _build_preference_summary(current_profile)
+
+    logger.info(
+        "Profile summary: qualification_status=%s, missing_fields=%s",
+        current_profile.qualification_status,
+        current_profile.missing_fields(),
+    )
 
     name_prefix = f"{lead_name}, " if lead_name else ""
 
@@ -329,6 +469,12 @@ def handle_buyer_conversation(
         "Generate a natural WhatsApp response following the system instructions."
     )
 
+    provider_used = (
+        settings.CONVERSATION_AI_PROVIDER.lower()
+        if force_buyer_mode or is_buyer
+        else settings.CONVERSATION_AI_PROVIDER.lower()
+    )
+
     try:
         reply_text = _generate_text(
             system_prompt=BUYER_CONVERSATION_SYSTEM_PROMPT.format(
@@ -338,8 +484,16 @@ def handle_buyer_conversation(
             temperature=0.4,
             max_tokens=400,
         )
+        logger.info(
+            "NVIDIA/Groq response generation: success (provider=%s)",
+            provider_used,
+        )
     except Exception as error:
-        logger.error("Buyer conversation response generation failed: %s", error)
+        logger.error(
+            "Buyer conversation response generation failed (provider=%s): %s",
+            provider_used,
+            error,
+        )
         if human_handoff:
             reply_text = (
                 "I understand you'd like to speak with our team. "
@@ -352,5 +506,6 @@ def handle_buyer_conversation(
                 "property. Could you tell me which city or area you're "
                 "looking in?"
             )
+        logger.info("Fallback response used due to generation failure")
 
     return reply_text, current_profile, human_handoff

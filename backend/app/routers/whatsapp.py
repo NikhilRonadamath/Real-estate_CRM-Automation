@@ -49,10 +49,12 @@ async def whatsapp_webhook(request: Request):
     incoming_message = form_data.get("Body", [""])[0]
     message_sid = form_data.get("MessageSid", [""])[0]
 
+    # Safe logging: mask phone number and never log full customer message.
+    masked_sender = sender[-4:] if sender else "unknown"
     print("\nIncoming WhatsApp message")
-    print("Sender:", sender)
-    print("Message:", incoming_message)
+    print("Sender (last 4):", masked_sender)
     print("Message SID:", message_sid)
+    print("Message length:", len(incoming_message))
 
     # Find the lead associated with this WhatsApp number.
     lead = find_lead_by_phone(sender)
@@ -60,8 +62,40 @@ async def whatsapp_webhook(request: Request):
     if lead:
         lead_id = lead["lead_id"]
 
-        # Detect buyer intent before running the seller analysis flow.
+        # Load existing buyer preference profile BEFORE intent detection.
+        # This preserves active buyer conversations across messages.
+        stored_profile = lead.get("buyer_preference")
+        existing_buyer_profile = None
+        existing_qualification_status = None
+        if stored_profile:
+            try:
+                existing_buyer_profile = BuyerPreference.model_validate(
+                    stored_profile
+                )
+                existing_qualification_status = (
+                    existing_buyer_profile.qualification_status
+                )
+            except Exception:
+                existing_buyer_profile = None
+
+        # Detect buyer intent for new conversations.
         is_buyer, _confidence = detect_buyer_intent(incoming_message)
+
+        # If an active buyer session already exists, keep the conversation
+        # in buyer mode regardless of whether the current message contains
+        # buying keywords (e.g., location-only replies like "Bellandur").
+        is_active_buyer_session = (
+            existing_buyer_profile is not None
+            and existing_qualification_status == "in_progress"
+        )
+        if is_active_buyer_session:
+            is_buyer = True
+
+        print(
+            f"Buyer routing: is_buyer={is_buyer}, "
+            f"active_session={is_active_buyer_session}, "
+            f"existing_profile={existing_buyer_profile is not None}"
+        )
 
         if is_buyer:
             # BUYER CONVERSATION FLOW
@@ -82,24 +116,19 @@ async def whatsapp_webhook(request: Request):
                     f"{len(conversation_history)} messages"
                 )
 
-                # Load existing buyer preference profile from the lead.
-                stored_profile = lead.get("buyer_preference")
-                current_profile = None
-                if stored_profile:
-                    try:
-                        current_profile = BuyerPreference.model_validate(
-                            stored_profile
-                        )
-                    except Exception:
-                        current_profile = None
+                # Use the already-loaded buyer preference profile.
+                current_profile = existing_buyer_profile
 
                 # Handle the buyer conversation.
+                # force_buyer_mode=True skips intent re-check inside the agent
+                # so follow-up messages (location-only, etc.) are processed.
                 reply_text, updated_profile, human_handoff = (
                     handle_buyer_conversation(
                         incoming_message=incoming_message,
                         current_profile=current_profile,
                         conversation_history=conversation_history,
                         lead_name=lead.get("name"),
+                        force_buyer_mode=is_active_buyer_session,
                     )
                 )
 
@@ -208,12 +237,12 @@ async def whatsapp_webhook(request: Request):
                     f"for {lead_id}: {error}"
                 )
 
-            # Fallback reply if AI processing fails.
-            reply_text = (
-                "Thanks for sharing those details. "
-                "We have received your response and our team "
-                "will review it shortly."
-            )
+                # Fallback reply if AI processing fails (seller flow only).
+                reply_text = (
+                    "Thanks for sharing those details. "
+                    "We have received your response and our team "
+                    "will review it shortly."
+                )
 
         # STEP 6: Send the AI response through Twilio.
         try:

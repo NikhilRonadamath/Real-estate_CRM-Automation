@@ -10,7 +10,13 @@ Uses keyword scoring across multiple semantic categories:
 - Budget hints (under, below, lakhs, crore, budget, price)
 
 Returns a boolean flag and a confidence score (0.0 to 1.0).
+
+Does not log customer message content.
 """
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 # Keywords that indicate a buying intent (score weight 1.0 each)
 BUYING_INTENT_KEYWORDS = {
@@ -128,5 +134,14 @@ def detect_buyer_intent(message: str) -> tuple[bool, float]:
 
     is_buyer = score >= BUYER_INTENT_THRESHOLD
     confidence = min(score / 5.0, 1.0)  # Normalize to 0.0-1.0 range
+
+    logger.info(
+        "Intent detection: score=%.2f, threshold=%.2f, is_buyer=%s, "
+        "message_length=%d",
+        score,
+        BUYER_INTENT_THRESHOLD,
+        is_buyer,
+        len(message) if message else 0,
+    )
 
     return is_buyer, confidence
