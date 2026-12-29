@@ -291,23 +291,26 @@ def _extract_preferences_keyword_fallback(message: str) -> dict:
         )
 
     # Property type keywords.
-    property_type_map = {
-        "flat": "flat",
-        "apartment": "apartment",
-        "villa": "villa",
-        "house": "independent house",
-        "plot": "plot",
-        "land": "plot",
-        "bhk": "apartment",
-        "1bhk": "1BHK",
-        "2bhk": "2BHK",
-        "3bhk": "3BHK",
-        "4bhk": "4BHK",
-        "condo": "condo",
-        "duplex": "duplex",
-        "penthouse": "penthouse",
-    }
-    for keyword, ptype in property_type_map.items():
+    # Sort by key length (descending) so more specific matches like "2bhk"
+    # are found before generic ones like "flat" or "house".
+    property_type_map = [
+        ("2bhk", "2BHK"),
+        ("3bhk", "3BHK"),
+        ("4bhk", "4BHK"),
+        ("1bhk", "1BHK"),
+        ("bhk", "apartment"),
+        ("independent house", "independent house"),
+        ("apartment", "apartment"),
+        ("villa", "villa"),
+        ("flat", "flat"),
+        ("house", "independent house"),
+        ("condo", "condo"),
+        ("duplex", "duplex"),
+        ("penthouse", "penthouse"),
+        ("plot", "plot"),
+        ("land", "plot"),
+    ]
+    for keyword, ptype in property_type_map:
         if keyword in message_lower:
             extracted["property_type"] = ptype
             break

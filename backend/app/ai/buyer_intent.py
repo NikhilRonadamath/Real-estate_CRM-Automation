@@ -15,6 +15,7 @@ Does not log customer message content.
 """
 
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -94,23 +95,27 @@ BUYER_INTENT_THRESHOLD = 1.5
 
 
 def _score_message(message_lower: str) -> float:
-    """Score a message for buyer intent based on keyword presence."""
+    """Score a message for buyer intent based on keyword presence.
+
+    Uses word-boundary matching to avoid false positives from substring
+    matches (e.g., "land" inside "bellandur").
+    """
     score = 0.0
 
     for keyword in BUYING_INTENT_KEYWORDS:
-        if keyword in message_lower:
+        if re.search(r"\b" + re.escape(keyword) + r"\b", message_lower):
             score += 1.0
 
     for keyword in PROPERTY_TYPE_KEYWORDS:
-        if keyword in message_lower:
+        if re.search(r"\b" + re.escape(keyword) + r"\b", message_lower):
             score += 1.0
 
     for keyword in LOCATION_KEYWORDS:
-        if keyword in message_lower:
+        if re.search(r"\b" + re.escape(keyword) + r"\b", message_lower):
             score += 0.5
 
     for keyword in BUDGET_KEYWORDS:
-        if keyword in message_lower:
+        if re.search(r"\b" + re.escape(keyword) + r"\b", message_lower):
             score += 0.5
 
     return score
