@@ -7,6 +7,7 @@ from app.ai.conversation_orchestrator import route_message
 from app.ai.buyer_intent import detect_buyer_intent
 from app.models.buyer_preference import BuyerPreference
 from app.models.conversation_state import ConversationState
+from app.ai.conversation_orchestrator import _is_explicit_seller_intent
 from app.services.conversation_service import (
     find_lead_by_phone,
     get_conversation_history,
