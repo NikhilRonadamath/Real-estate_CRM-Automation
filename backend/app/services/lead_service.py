@@ -168,6 +168,104 @@ def create_lead(lead_data: dict) -> dict:
     }
 
 
+def create_lead_from_whatsapp(
+    phone: str,
+    message: str,
+    intent: str = "unknown",
+) -> dict:
+    """Create a new lead from an inbound WhatsApp message.
+
+    Creates a minimal lead record when no existing lead is found
+    for the sender's phone number.
+
+    Args:
+        phone: The sender's WhatsApp phone number (normalized).
+        message: The incoming WhatsApp message text.
+        intent: The detected intent ("buyer", "seller", or "unknown").
+
+    Returns:
+        A dict with the created lead data including lead_id.
+    """
+    # Generate a unique lead ID.
+    lead_id = f"LEAD_{uuid.uuid4().hex[:12].upper()}"
+
+    now = (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+    # Build minimal lead data from WhatsApp message.
+    lead_data = {
+        "name": "WhatsApp Customer",
+        "email": "",
+        "phone": phone,
+        "property_type": "",
+        "location": "",
+        "estimated_value": None,
+        "selling_timeline": "",
+        "motivation": message[:500] if message else "",
+        "preferred_channel": "whatsapp",
+        "whatsapp_opt_in": False,
+        "sms_opt_in": False,
+        "email_opt_in": False,
+        "outreach_consent": False,
+        "do_not_contact": False,
+        "lead_type": intent,
+        "seller_intent": intent,
+        "lead_source": "whatsapp",
+    }
+
+    # Add system-generated fields.
+    lead_data.update(
+        {
+            "lead_id": lead_id,
+            "status": "new",
+            "source": "whatsapp",
+            "ai_enabled": False,
+            "created_at": now,
+            "updated_at": now,
+
+            # Communication settings.
+            "whatsapp_opt_in": False,
+            "consent_source": None,
+            "consent_recorded_at": None,
+            "do_not_contact": False,
+
+            # Recovery tracking.
+            "recovery_attempts": 0,
+            "retry_count": 0,
+            "recovery_status": "not_started",
+            "last_contacted_at": None,
+            "next_contact_at": None,
+
+            # AI configuration.
+            "ai_status": "ready",
+        }
+    )
+
+    # Save the lead to Firestore.
+    firestore_request(
+        "POST",
+        f"{DOCUMENTS_URL}/{COLLECTION}",
+        params={"documentId": lead_id},
+        json={"fields": encode_fields(lead_data)},
+    )
+
+    print(
+        f"Lead {lead_id} created from WhatsApp message. "
+        f"Intent: {intent}"
+    )
+
+    return {
+        "success": True,
+        "message": "Lead created from WhatsApp message",
+        "lead_id": lead_id,
+        "lead_type": intent,
+        "phone": phone,
+    }
+
+
 def get_leads() -> list[dict]:
     leads = []
     page_token = None

@@ -24,7 +24,7 @@ from app.services.idempotency_service import (
     STATE_COMPLETED,
     STATE_FAILED,
 )
-from app.services.lead_service import update_lead
+from app.services.lead_service import update_lead, create_lead_from_whatsapp
 from app.services.whatsapp_service import send_whatsapp_message
 
 
@@ -306,16 +306,184 @@ async def whatsapp_webhook(request: Request):
         update_message_sid_status(message_sid, processing_status)
 
     else:
+        # No existing lead found — create one from the WhatsApp message.
         print(
             f"No lead found for WhatsApp number: {sender}"
         )
 
-        reply_text = (
-            "Hello! We could not find your lead information. "
-            "Please submit the property form first."
+        # Detect initial intent from the incoming message.
+        is_buyer, _confidence = detect_buyer_intent(incoming_message)
+
+        # Determine lead_type based on intent keywords.
+        if is_buyer:
+            lead_type = "buyer"
+        elif _is_explicit_seller_intent(incoming_message):
+            lead_type = "seller"
+        else:
+            lead_type = "unknown"
+
+        print(
+            f"Detected intent: {lead_type} for new WhatsApp lead"
+        )
+        # Create the lead from the WhatsApp message.
+        try:
+            created = create_lead_from_whatsapp(
+                phone=sender,
+                message=incoming_message,
+                intent=lead_type,
+            )
+            lead_id = created["lead_id"]
+            print(
+                f"Created new lead {lead_id} from WhatsApp message"
+            )
+        except Exception as error:
+            print(
+                f"Failed to create lead from WhatsApp: {error}"
+            )
+            # Fallback: send apology and mark completed.
+            reply_text = (
+                "Hello! We're having trouble setting up your profile. "
+                "Please try again later or submit the property form."
+            )
+            try:
+                send_whatsapp_message(
+                    phone=sender,
+                    message_body=reply_text,
+                )
+            except Exception:
+                pass
+            update_message_sid_status(message_sid, STATE_COMPLETED)
+            return Response(
+                content=(
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    "<Response></Response>"
+                ),
+                media_type="application/xml",
+            )
+
+        # Save the incoming customer message.
+        try:
+            save_message(
+                lead_id=lead_id,
+                phone=sender,
+                sender="customer",
+                message=incoming_message,
+            )
+        except Exception as error:
+            print(f"Failed to save customer message: {error}")
+            update_message_sid_status(message_sid, STATE_FAILED)
+            return Response(
+                content=(
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    "<Response></Response>"
+                ),
+                media_type="application/xml",
+            )
+
+        # Initialize conversation state with the detected intent.
+        current_state = ConversationState(
+            intent=lead_type,
+            phase="greeting",
+            status="processing",
         )
 
-        # Send reply even for unknown leads, with delivery tracking.
+        # Initialize buyer preference profile if buyer intent.
+        current_profile = None
+        if lead_type == "buyer":
+            current_profile = BuyerPreference()
+
+        # Load conversation history (will be empty for new lead).
+        conversation_history = get_conversation_history(lead_id)
+
+        # Build lead dict for orchestrator compatibility.
+        lead = {
+            "lead_id": lead_id,
+            "name": "WhatsApp Customer",
+            "phone": sender,
+            "property_type": "",
+            "location": "",
+            "estimated_value": None,
+            "selling_timeline": "",
+            "motivation": incoming_message[:500] if incoming_message else "",
+            "seller_intent": lead_type,
+            "status": "new",
+            "lead_type": lead_type,
+            "source": "whatsapp",
+        }
+
+        # Route through central orchestrator (NVIDIA).
+        try:
+            result = route_message(
+                incoming_message=incoming_message,
+                current_state=current_state,
+                lead=lead,
+                conversation_history=conversation_history,
+                current_profile=current_profile,
+                lead_name="WhatsApp Customer",
+            )
+
+            reply_text = result["reply_text"]
+            updated_state = result["updated_state"]
+            updated_profile = result["updated_profile"]
+            human_handoff = result["human_handoff"]
+            ai_analysis = result["ai_analysis"]
+            processing_status = result["processing_status"]
+
+            print(
+                f"Orchestrator result: intent={result['intent']}, "
+                f"status={processing_status}, "
+                f"human_handoff={human_handoff}"
+            )
+
+            # Persist updated conversation state to Firebase.
+            try:
+                save_conversation_state(
+                    lead_id=lead_id,
+                    state=updated_state.model_dump(mode="json", exclude_none=True),
+                )
+            except Exception as error:
+                print(f"Failed to save conversation state: {error}")
+
+            # Persist updated buyer preference profile.
+            if updated_profile is not None:
+                try:
+                    update_lead(
+                        lead_id=lead_id,
+                        updates={
+                            "buyer_preference": updated_profile.model_dump(
+                                mode="json", exclude_none=True
+                            ),
+                            "lead_type": result["intent"],
+                            "qualification_status": updated_profile.qualification_status,
+                        },
+                    )
+                except Exception as error:
+                    print(f"Failed to save buyer preference: {error}")
+
+            # Save AI lead analysis for seller conversations.
+            if ai_analysis is not None:
+                try:
+                    from app.services.lead_query_service import save_lead_ai_analysis
+                    save_lead_ai_analysis(
+                        lead_id,
+                        ai_analysis.model_dump(mode="json"),
+                    )
+                except Exception as error:
+                    print(f"Failed to save AI analysis: {error}")
+
+        except Exception as error:
+            print(
+                f"Orchestrator processing failed "
+                f"for {lead_id}: {error}"
+            )
+            processing_status = STATE_FAILED
+            reply_text = (
+                "Thanks for sharing those details. "
+                "We have received your response and our team "
+                "will review it shortly."
+            )
+
+        # Send the AI response through Twilio with delivery tracking.
         existing_outbound = get_outbound_delivery_status(message_sid)
         if existing_outbound and existing_outbound.get(
             "outbound_delivery_status"
@@ -341,6 +509,18 @@ async def whatsapp_webhook(request: Request):
                     else getattr(result, "sid", None)
                 )
                 delivery_status = "accepted"
+
+                print(
+                    f"WhatsApp delivery request successful: {result}"
+                )
+
+                # Save the outgoing AI message after sending.
+                save_message(
+                    lead_id=lead_id,
+                    phone=sender,
+                    sender="ai",
+                    message=reply_text,
+                )
 
             except TimeoutError as error:
                 delivery_status = "timeout"
@@ -370,6 +550,7 @@ async def whatsapp_webhook(request: Request):
                 print(
                     f"Failed to send WhatsApp reply: {error}"
                 )
+                processing_status = STATE_FAILED
 
             try:
                 record_outbound_message(
@@ -383,6 +564,8 @@ async def whatsapp_webhook(request: Request):
                     f"Failed to record outbound delivery: {record_error}"
                 )
 
+        # Mark message as completed/failed.
+        update_message_sid_status(message_sid, processing_status)
     # Return an empty TwiML response because the reply
     # was sent explicitly using the Twilio API.
     return Response(

@@ -18,6 +18,7 @@ class LeadCreate(BaseModel):
 	whatsapp_opt_in: bool = False
 	outreach_consent: bool = False
 	do_not_contact: bool = False
+lead_type: Literal["buyer", "seller", "unknown"] = "unknown"
 
 
 class LeadResponse(BaseModel):
